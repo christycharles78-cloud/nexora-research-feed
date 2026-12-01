@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Bounded Overture Maps Places -> NEXORA RESEARCH CSV converter.
+
+Does not verify contact emails or authorize outreach. Keeps a durable ledger
+of place IDs in the repository to avoid repeatedly re-exporting old places.
+"""
+import argparse
+import csv
+import json
+import os
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+from urllib.parse import urlparse
+
+COLUMNS = ['business_name','industry','city','region','country','address','website','email','phone','source_url','source_name']
+# Bounded metro extents for modest, sequential public-data downloads.
+# xmin,ymin,xmax,ymax in WGS84; these are search extents, not verified addresses.
+AREAS = {
+    'austin': (-97.85, 30.18, -97.63, 30.42),
+    'houston': (-95.56, 29.62, -95.20, 29.90),
+    'dallas': (-96.97, 32.66, -96.61, 32.93),
+    'san_antonio': (-98.66, 29.33, -98.37, 29.55),
+    'fort_worth': (-97.46, 32.66, -97.21, 32.86),
+}
+SOCIAL = ('facebook.com','instagram.com','yelp.com','google.com','linkedin.com','tiktok.com','linktr.ee')
+RELEVANT = ('dentist','dental','orthodont','periodont','endodont','prosthodont','oral_surgeon')
+
+def get_category(obj):
+    taxonomy = obj.get('taxonomy') or {}
+    return str(taxonomy.get('primary') or obj.get('basic_category') or '').lower()
+
+def relevant(obj):
+    category = get_category(obj)
+    return any(s in category for s in RELEVANT)
+
+def official_site(obj):
+    urls=[]
+    for u in obj.get('websites') or []:
+        if not isinstance(u, str):
+            continue
+        p=urlparse(u)
+        domain=(p.hostname or '').lower()
+        if p.scheme!='https' or not domain or '.' not in domain or any(domain==s or domain.endswith('.'+s) for s in SOCIAL):
+            continue
+        try:
+            invalid_authority = bool(p.username or p.password or p.port)
+        except ValueError:
+            continue
+        if invalid_authority or len(u)>500:
+            continue
+        urls.append('https://'+domain+'/')
+    return urls[0] if len(set(urls))==1 else ''
+
+def convert(obj):
+    if not isinstance(obj, dict) or not relevant(obj):
+        return None
+    ident=str(obj.get('id') or '')
+    if not re.fullmatch(r'[a-fA-F0-9-]{32,36}', ident):
+        return None
+    name=(obj.get('names') or {}).get('primary') or ''
+    name=' '.join(str(name).split())
+    if len(name)<4 or len(name)>190:
+        return None
+    addresses=obj.get('addresses') or []
+    a=addresses[0] if addresses and isinstance(addresses[0],dict) else {}
+    if (a.get('country') or '').upper()!='US':
+        return None
+    site=official_site(obj)
+    if not site:
+        return None
+    region=str(a.get('region') or '').strip()
+    city=str(a.get('locality') or '').strip()
+    if not region or not city:
+        return None
+    # Never import Overture email as independently verified. NEXORA will
+    # check permitted official contact pages separately.
+    return {'business_name':name,'industry':'Dental practice','city':city,
+            'region':region,'country':'United States','address':str(a.get('freeform') or '')[:255],
+            'website':site,'email':'','phone':'',
+            'source_url':'https://docs.overturemaps.org/guides/places/',
+            'source_name':f'Overture Maps Places, place ID {ident}'}
+
+def process(input_files, seen_path, output, max_new):
+    """Publish a bounded, fresh batch; never exceed NEXORA's 500-row limit.
+
+    Retain the last nonempty feed when a run finds no new sites. WordPress
+    deduplicates that old feed on its next daily retrieval.
+    """
+    previous=set()
+    if seen_path.exists():
+        previous={x.strip() for x in seen_path.read_text(encoding='utf-8').splitlines() if x.strip()}
+    added=[]; pending=[]; run_unique=set(); website_keys=set()
+    for input_file in input_files:
+        with open(input_file,encoding='utf-8') as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                try: obj=json.loads(line)
+                except json.JSONDecodeError: continue
+                ident=str(obj.get('id') or '')
+                if ident in previous or ident in run_unique:
+                    continue
+                run_unique.add(ident)
+                item=convert(obj)
+                if item is None:
+                    continue
+                sitekey=item['website'].lower()
+                if sitekey in website_keys:
+                    # Don't consume this place ID: the same official site
+                    # may later have better metadata, but never duplicate it
+                    # in a single published feed.
+                    continue
+                website_keys.add(sitekey)
+                added.append(item);pending.append(ident)
+                if len(added)>=max_new: break
+        if len(added)>=max_new:break
+    output.parent.mkdir(parents=True,exist_ok=True)
+    if added:
+        # Only the newest batch is served. Cumulative feeds would exceed
+        # the WordPress importer MAX_ROWS=500 after a few research cycles.
+        temp=output.with_suffix('.new.csv')
+        with temp.open('w',newline='',encoding='utf-8') as f:
+            w=csv.DictWriter(f,fieldnames=COLUMNS,extrasaction='ignore');w.writeheader();w.writerows(added)
+        temp.replace(output)
+        seen_path.parent.mkdir(parents=True,exist_ok=True)
+        tmpseen=seen_path.with_suffix('.new.txt')
+        tmpseen.write_text('\n'.join(sorted(previous.union(pending)))+'\n',encoding='utf-8')
+        tmpseen.replace(seen_path)
+    elif not output.exists():
+        # A first run with no valid candidates should not publish a feed.
+        return 0,0
+    with output.open(newline='',encoding='utf-8') as f:
+        total=sum(1 for _ in csv.DictReader(f))
+    return len(added),total
+
+def get_geojson(area, destination):
+    if area not in AREAS: raise ValueError('Unsupported configured area')
+    bounds=','.join(str(v) for v in AREAS[area])
+    subprocess.run(['overturemaps','download','--bbox='+bounds,'-f','geojson','--type=place','-o',str(destination)],check=True,timeout=1500)
+    # Overture CLI emits a GeoJSON FeatureCollection; convert it to JSONL.
+    parsed=json.loads(destination.read_text(encoding='utf-8'))
+    out=destination.with_suffix('.jsonl')
+    with open(out,'w',encoding='utf-8') as f:
+        for feature in parsed.get('features',[]):
+            p=feature.get('properties') or {}
+            if 'id' not in p and feature.get('id'):
+                p['id']=feature['id']
+            f.write(json.dumps(p,ensure_ascii=False)+'\n')
+    return out
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument('--input-jsonl',nargs='*',default=[])
+    p.add_argument('--area',choices=sorted(AREAS),default='austin')
+    p.add_argument('--output',type=Path,default=Path('docs/nexora_dental_research.csv'))
+    p.add_argument('--seen',type=Path,default=Path('state/overture_seen_ids.txt'))
+    p.add_argument('--max-new',type=int,default=500)
+    args=p.parse_args()
+    if args.max_new<1 or args.max_new>500: p.error('--max-new must be between 1 and 500')
+    if args.input_jsonl:
+        sources=[Path(f) for f in args.input_jsonl]
+        count,total=process(sources,args.seen,args.output,args.max_new)
+    else:
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'places.geojson'
+            src=get_geojson(args.area,path)
+            count,total=process([src],args.seen,args.output,args.max_new)
+    print(f'New source records: {count}; total recurring feed rows: {total}; all require independent eligibility review')
+
+if __name__=='__main__':main()
