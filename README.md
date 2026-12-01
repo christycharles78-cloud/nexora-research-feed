@@ -1,45 +1,33 @@
-# NEXORA — Overture dental research feed (prototype)
+# NEXORA Multi-category Research Worker — Phase 1
 
-This is a **companion research worker**, not a WordPress plugin replacement. Keep the working NEXORA plugin installed. The script uses the open Overture Maps Places release, filters dental categories, and writes **research-only business records** in the CSV columns accepted by NEXORA's existing recurring HTTPS feed. It intentionally omits emails, even if a source lists one: public listings are not outreach authorization or website-confirmed email evidence.
+This is a **GitHub research-worker update, not a WordPress plugin**. It keeps the existing GitHub repository's `docs/nexora_dental_research.csv` public feed URL unchanged for compatibility with the configured NEXORA recurring feed, although that filename now represents mixed industry **research** records. NEXORA uses the `industry` column to identify the research category.
 
-## Operation
+## Replaces these files in the GitHub repository
 
-A public GitHub repository can run `.github/workflows/discover.yml` on a weekly schedule without a paid data API key. It processes a bounded metro area (Austin by default), publishes a rotating, maximum-500-row `docs/nexora_dental_research.csv`, and remembers source place IDs to reduce repeated records. GitHub Actions access and resource limits depend on the account/repository; this has not been live tested.
+- `discover.py`
+- `discover_test.py`
+- `.github/workflows/discover.yml`
 
-After installing this project into an appropriately configured public GitHub repository, the raw CSV is normally available at:
+Do **not** upload this archive in WordPress. Leave NEXORA's current plugin and its 18-mailbox sending system unchanged. Back up the three GitHub files before replacing them. Commit to `main`, then test using **Actions → NEXORA open-place research feed → Run workflow → main**.
 
-`https://raw.githubusercontent.com/OWNER/REPOSITORY/main/docs/nexora_dental_research.csv`
+## How it runs
 
-Do not use that URL until the repository exists and the workflow has produced an actual file. In NEXORA, the *existing* recurring licensed feed accepts a permitted HTTPS URL. Confirm the dataset-specific rights, license and attribution before enabling automated reuse. The resulting records remain research-only; NEXORA's existing official-website evidence, suppression and independent eligibility checks still apply. Never infer campaign permission from Overture data.
+- The schedule is 03:17 UTC every day; GitHub may delay or skip scheduled jobs.
+- Rotates across five Texas areas and five business categories: dental, real estate, accounting, legal services, home services.
+- One research category and one bounded metro area per run. Each category gets five successive daily area scans, then moves to the next. **This is fixed research rotation, not a reliable real-time test that an industry is exhausted.**
+- Only source records with a qualifying category and a single HTTPS business-website claim appear in the public CSV. A website claim is unverified, and public emails are intentionally stripped.
+- The existing cross-category `state/overture_seen_ids.txt` prevents re-exporting the same Overture source ID.
+- Each published CSV is capped at 500 records. If no new research records are found, the previous nonempty file remains available for WordPress deduplication.
+- CSV header remains `business_name,industry,city,region,country,address,website,email,phone,source_url,source_name`.
 
-The bulk GeoParquet extraction runs **outside Hostinger** because WordPress shared hosting is not suitable for repeatedly scanning cloud-scale geospatial files. No new NEXORA admin screens are required.
+## Important restrictions
 
-## Important limitations
+- This **does not** approve marketing contact, opt anyone in, enroll recipients, change templates or send email.
+- Multi-industry sending requires separately scoped, relevant campaigns, proper recipient eligibility, anti-duplication, opt-outs, suppression and actual provider allowance. Do not route non-dental research into the dental first-contact sequence.
+- Other professions are not guaranteed to have sufficient published business contact details.
+- Check source license attribution and verify source terms before using research data.
+- Live GitHub Actions and WordPress ingestion were **not** tested here; only offline logic, syntax and YAML parsing.
 
-- This is a prototype, not proof that 300 new dental businesses can be found every week. It depends on actual place coverage and websites in each geographic tile.
-- This is **not** a source of 300 sendable emails; research rows deliberately contain no emails.
-- `source_url` identifies the official dataset documentation; the distinct source place ID appears in `source_name`.
-- Place websites are source claims, not yet independently confirmed official domains. NEXORA must still check evidence.
-- It rotates five Texas metro bounding boxes across scheduled runs. These extents are research filters, not location proof. Expand only after checking coverage, costs and licensing.
-- Redistributing open data may entail notice, attribution, and record-level license obligations. Review `sources[].license` of downloaded features before production reuse, and follow Overture's licensing terms.
-- Public GitHub is public: do not store CRM contact histories, customer data, passwords, or secrets in this repository.
-- If legal/source rights are uncertain, leave the recurring feed **disabled**.
+## Verification
 
-## Testing
-
-`python -m unittest discover_test.py`
-
-`python discover.py --input-jsonl path/to/overture.jsonl --output /tmp/nexora.csv --seen /tmp/seen.txt`
-
-## Docs
-
-https://docs.overturemaps.org/guides/places/
-https://docs.overturemaps.org/getting-data/
-
-## Phase 2 integration note (2026-12-01)
-
-The feed now **rotates** instead of appending forever. NEXORA v2.0.82.1 rejects feed CSVs with more than 500 rows or more than 1 MiB. On a successful run with new candidates, the public CSV is atomically replaced with up to 500 new records; the ID ledger remains durable. On a run without new records, the last nonempty CSV remains available and NEXORA's directory deduplication skips its old rows. This avoids zero-row errors but means the dashboard may show duplicate source rows when no fresh records are available.
-
-To complete deployment: create/authorize a GitHub repository, add these files to its root, enable Actions write access, execute the workflow and verify the actual CSV URL serves raw CSV. Only then configure NEXORA's existing recurring licensed feed using that URL and the proper Overture Places license reference. This package is offline-tested, **not deployed**. No WordPress plugin replacement is needed.
-
-This publishes only business research (no emails), and cannot guarantee fresh leads or marketing eligibility. No API keys or paid data services are required for the prototype, although hosting/Action quotas and download size must be monitored.
+Check GitHub Actions logs for `Researching category=... area=...`. Then check CSV `industry` and the NEXORA recurring feed's last import result. The current NEXORA source only imports directory research, not authorized contacts, so a successful import does not prove replenishment of the sending queue.

@@ -25,15 +25,25 @@ AREAS = {
     'fort_worth': (-97.46, 32.66, -97.21, 32.86),
 }
 SOCIAL = ('facebook.com','instagram.com','yelp.com','google.com','linkedin.com','tiktok.com','linktr.ee')
-RELEVANT = ('dentist','dental','orthodont','periodont','endodont','prosthodont','oral_surgeon')
+# Research-only categories. Category-specific sending campaigns must be approved separately.
+CATEGORIES = {
+    'dental': ('dentist', 'dental', 'orthodont', 'periodont', 'endodont', 'prosthodont', 'oral_surgeon'),
+    'real_estate': ('real_estate_agency', 'real_estate_agent', 'real_estate_broker', 'real_estate'),
+    'accounting': ('accountant', 'accounting_firm', 'accounting', 'bookkeeper', 'tax_preparation'),
+    'legal': ('law_firm', 'lawyer', 'attorney', 'legal_services'),
+    'home_services': ('plumber', 'plumbing', 'hvac', 'heating_and_air_conditioning', 'roofing_contractor', 'electrician'),
+}
+INDUSTRY_LABELS = {'dental':'Dental practice', 'real_estate':'Real estate', 'accounting':'Accounting', 'legal':'Legal services', 'home_services':'Home services'}
+# Keep match tokens conservative to avoid classifying unrelated businesses.
+
 
 def get_category(obj):
     taxonomy = obj.get('taxonomy') or {}
     return str(taxonomy.get('primary') or obj.get('basic_category') or '').lower()
 
-def relevant(obj):
-    category = get_category(obj)
-    return any(s in category for s in RELEVANT)
+def relevant(obj, vertical='dental'):
+    category = get_category(obj).replace(' ', '_').replace('-', '_')
+    return any(category == term or category.startswith(term + '_') for term in CATEGORIES[vertical])
 
 def official_site(obj):
     urls=[]
@@ -53,8 +63,8 @@ def official_site(obj):
         urls.append('https://'+domain+'/')
     return urls[0] if len(set(urls))==1 else ''
 
-def convert(obj):
-    if not isinstance(obj, dict) or not relevant(obj):
+def convert(obj, vertical='dental'):
+    if not isinstance(obj, dict) or not relevant(obj, vertical):
         return None
     ident=str(obj.get('id') or '')
     if not re.fullmatch(r'[a-fA-F0-9-]{32,36}', ident):
@@ -76,13 +86,13 @@ def convert(obj):
         return None
     # Never import Overture email as independently verified. NEXORA will
     # check permitted official contact pages separately.
-    return {'business_name':name,'industry':'Dental practice','city':city,
+    return {'business_name':name,'industry':INDUSTRY_LABELS[vertical],'city':city,
             'region':region,'country':'United States','address':str(a.get('freeform') or '')[:255],
             'website':site,'email':'','phone':'',
             'source_url':'https://docs.overturemaps.org/guides/places/',
             'source_name':f'Overture Maps Places, place ID {ident}'}
 
-def process(input_files, seen_path, output, max_new):
+def process(input_files, seen_path, output, max_new, vertical='dental'):
     """Publish a bounded, fresh batch; never exceed NEXORA's 500-row limit.
 
     Retain the last nonempty feed when a run finds no new sites. WordPress
@@ -103,7 +113,7 @@ def process(input_files, seen_path, output, max_new):
                 if ident in previous or ident in run_unique:
                     continue
                 run_unique.add(ident)
-                item=convert(obj)
+                item=convert(obj, vertical)
                 if item is None:
                     continue
                 sitekey=item['website'].lower()
@@ -154,6 +164,7 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument('--input-jsonl',nargs='*',default=[])
     p.add_argument('--area',choices=sorted(AREAS),default='austin')
+    p.add_argument('--category',choices=list(CATEGORIES),default='dental')
     p.add_argument('--output',type=Path,default=Path('docs/nexora_dental_research.csv'))
     p.add_argument('--seen',type=Path,default=Path('state/overture_seen_ids.txt'))
     p.add_argument('--max-new',type=int,default=500)
@@ -161,13 +172,12 @@ def main():
     if args.max_new<1 or args.max_new>500: p.error('--max-new must be between 1 and 500')
     if args.input_jsonl:
         sources=[Path(f) for f in args.input_jsonl]
-        count,total=process(sources,args.seen,args.output,args.max_new)
+        count,total=process(sources,args.seen,args.output,args.max_new,args.category)
     else:
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'places.geojson'
             src=get_geojson(args.area,path)
-            count,total=process([src],args.seen,args.output,args.max_new)
-    print(f'New source records: {count}; total recurring feed rows: {total}; all require independent eligibility review')
+            count,total=process([src],args.seen,args.output,args.max_new,args.category)
+    print(f'Category: {args.category}; new research businesses: {count}; published feed rows: {total}; no outreach eligibility inferred')
 
 if __name__=='__main__':main()
-
