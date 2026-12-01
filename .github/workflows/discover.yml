@@ -47,4 +47,8 @@ jobs:
           git config user.name "NEXORA research bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add docs/nexora_dental_research.csv state/overture_seen_ids.txt state/area_index.txt
-          if ! git diff --cached --quiet; then git commit -m 'Refresh Overture dental research feed'; git push; fi
+          if ! git diff --cached --quiet; then
+            git commit -m 'Refresh Overture dental research feed'
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
