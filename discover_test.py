@@ -3,7 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from discover import convert,process
+from discover import convert,process,archive_feed
 
 class WorkerTests(unittest.TestCase):
     def mk(self, name='Pine Dental', ident='99003ee6-e75b-4dd6-8a8a-53a5a716c50d', website='https://pine-dental.example'):
@@ -55,5 +55,20 @@ class WorkerTests(unittest.TestCase):
             src.write_text(json.dumps({'id':'abc','taxonomy':{'primary':'restaurant'}})+'\n')
             self.assertEqual(process([src],seen,out,500),(0,0))
             self.assertFalse(out.exists())
+
+    def test_immutable_archive_and_manifest(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);src=p/'p.jsonl';out=p/'docs'/'nexora_dental_research.csv';seen=p/'seen.txt'
+            all_rows=[self.mk(name=f'Dental Practice {i}',ident=f'99003ee6-e75b-4dd6-8a8a-{i:012d}',website=f'https://practice{i}.example') for i in range(6)]
+            src.write_text('\n'.join(json.dumps(x) for x in all_rows)+'\n')
+            self.assertEqual(process([src],seen,out,2),(2,2))
+            self.assertEqual(process([src],seen,out,2),(2,2))
+            self.assertEqual(process([src],seen,out,2),(2,2))
+            manifest=json.loads((p/'docs'/'nexora_dental_batches.json').read_text())
+            self.assertEqual(len(manifest['batches']),3)
+            for name in manifest['batches']:
+                self.assertTrue((p/'docs'/'batches'/name).exists())
+            self.assertEqual(process([src],seen,out,2),(0,2))
+            self.assertEqual(len(json.loads((p/'docs'/'nexora_dental_batches.json').read_text())['batches']),3)
 
 if __name__=='__main__': unittest.main()
