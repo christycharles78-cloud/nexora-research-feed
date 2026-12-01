@@ -138,7 +138,7 @@ def process(input_files, seen_path, output, max_new):
 def get_geojson(area, destination):
     if area not in AREAS: raise ValueError('Unsupported configured area')
     bounds=','.join(str(v) for v in AREAS[area])
-    subprocess.run(['overturemaps','download','--bbox='+bounds,'-f','geojson','--type=place','-o',str(destination)],check=True,timeout=1500)
+    subprocess.run(['overturemaps','download','--no-stac','--bbox='+bounds,'-f','geojson','--type=place','-o',str(destination)],check=True,timeout=1500)
     # Overture CLI emits a GeoJSON FeatureCollection; convert it to JSONL.
     parsed=json.loads(destination.read_text(encoding='utf-8'))
     out=destination.with_suffix('.jsonl')
@@ -170,3 +170,4 @@ def main():
     print(f'New source records: {count}; total recurring feed rows: {total}; all require independent eligibility review')
 
 if __name__=='__main__':main()
+
