@@ -1,7 +1,7 @@
 name: NEXORA open-place research feed
 on:
   schedule:
-    - cron: '17 3 * * 1'
+    - cron: '17 3 * * *'
   workflow_dispatch:
 permissions:
   contents: write
