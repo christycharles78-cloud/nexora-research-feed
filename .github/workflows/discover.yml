@@ -1,0 +1,50 @@
+name: NEXORA open-place research feed
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: nexora-public-feed
+  cancel-in-progress: false
+jobs:
+  discovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install overturemaps
+      - name: Rotate research metro and extract bounded dental records
+        shell: bash
+        run: |
+          areas=(austin houston dallas san_antonio fort_worth)
+          mkdir -p state
+          index=$(cat state/area_index.txt 2>/dev/null || echo 0)
+          if ! [[ "$index" =~ ^[0-9]+$ ]]; then index=0; fi
+          area=${areas[$((index % ${#areas[@]}))]}
+          python discover.py --area "$area" --max-new 500
+          echo "$((index + 1))" > state/area_index.txt
+      - name: Validate research-only CSV size and columns
+        shell: bash
+        run: |
+          python -m unittest discover_test.py
+          python - <<'PYCODE'
+          import csv
+          from pathlib import Path
+          p=Path('docs/nexora_dental_research.csv')
+          if p.exists():
+              rows=list(csv.DictReader(p.open(newline='',encoding='utf-8')))
+              assert 0<len(rows)<=500, 'NEXORA feed must have 1–500 records'
+              assert all(not r['email'] for r in rows), 'research feed must never approve emails'
+              assert p.stat().st_size < 1048576, 'NEXORA feed exceeds 1 MiB'
+          PYCODE
+      - name: Commit changed research-only public feed
+        run: |
+          git config user.name "NEXORA research bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/nexora_dental_research.csv state/overture_seen_ids.txt state/area_index.txt
+          if ! git diff --cached --quiet; then git commit -m 'Refresh Overture dental research feed'; git push; fi
