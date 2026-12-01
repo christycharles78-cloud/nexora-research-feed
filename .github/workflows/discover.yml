@@ -18,19 +18,17 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install overturemaps
-      - name: Rotate research industry and metro
+      - name: Rotate dental research metro (USA, Canada, UK, Europe)
         shell: bash
         run: |
-          areas=(austin houston dallas san_antonio fort_worth)
-          categories=(dental real_estate accounting legal home_services)
+          areas=(austin houston dallas san_antonio fort_worth new_york los_angeles chicago miami atlanta phoenix seattle toronto vancouver montreal london manchester birmingham_uk dublin paris berlin amsterdam madrid)
           mkdir -p state
-          index=$(cat state/area_index.txt 2>/dev/null || echo 0)
+          index=$(cat state/dental_area_index.txt 2>/dev/null || echo 0)
           if ! [[ "$index" =~ ^[0-9]+$ ]]; then index=0; fi
           area=${areas[$((index % ${#areas[@]}))]}
-          category=${categories[$(((index / ${#areas[@]}) % ${#categories[@]}))]}
-          echo "Researching category=$category area=$area (no sending authorization)"
-          python discover.py --category "$category" --area "$area" --max-new 500
-          echo "$((index + 1))" > state/area_index.txt
+          echo "Researching dental only in $area (research-only, no sending authorization)"
+          python discover.py --category dental --area "$area" --max-new 500
+          echo "$((index + 1))" > state/dental_area_index.txt
       - name: Validate research-only CSV size and columns
         shell: bash
         run: |
@@ -43,16 +41,16 @@ jobs:
               rows=list(csv.DictReader(p.open(newline='',encoding='utf-8')))
               assert 0<len(rows)<=500, 'NEXORA feed must have 1–500 records'
               assert all(not r['email'] for r in rows), 'research feed must never approve emails'
-              assert all(r['industry'] in ('Dental practice','Real estate','Accounting','Legal services','Home services') for r in rows)
+              assert all(r['industry']=='Dental practice' for r in rows)
               assert p.stat().st_size < 1048576, 'NEXORA feed exceeds 1 MiB'
           PYCODE
       - name: Commit changed research-only public feed
         run: |
           git config user.name "NEXORA research bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/nexora_dental_research.csv state/overture_seen_ids.txt state/area_index.txt
+          git add -A docs state
           if ! git diff --cached --quiet; then
-            git commit -m 'Refresh Overture multi-industry research feed'
+            git commit -m 'Archive dental-only research feed'
             git pull --rebase origin main
             git push origin HEAD:main
           fi
