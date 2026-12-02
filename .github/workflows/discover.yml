@@ -2,7 +2,12 @@ name: NEXORA open-place research feed
 on:
   schedule:
     - cron: '17 3 * * *'
+    - cron: '47 15 * * *'
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/discover.yml'
 permissions:
   contents: write
 concurrency:
@@ -14,19 +19,25 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - run: pip install overturemaps
-      - name: Rotate dental research metro (USA, Canada, UK, Europe)
+      - name: Refresh research state from main before rotating
         shell: bash
         run: |
-          areas=(austin houston dallas san_antonio fort_worth new_york los_angeles chicago miami atlanta phoenix seattle toronto vancouver montreal london manchester birmingham_uk dublin paris berlin amsterdam madrid)
+          git pull --ff-only origin main
+      - name: Rotate US dental research metro
+        shell: bash
+        run: |
+          areas=(austin houston dallas san_antonio fort_worth new_york los_angeles chicago miami atlanta phoenix seattle)
           mkdir -p state
           index=$(cat state/dental_area_index.txt 2>/dev/null || echo 0)
           if ! [[ "$index" =~ ^[0-9]+$ ]]; then index=0; fi
           area=${areas[$((index % ${#areas[@]}))]}
-          echo "Researching dental only in $area (research-only, no sending authorization)"
+          echo "Researching US dental only in $area (research-only, no sending authorization)"
           python discover.py --category dental --area "$area" --max-new 500
           echo "$((index + 1))" > state/dental_area_index.txt
       - name: Validate research-only CSV size and columns
