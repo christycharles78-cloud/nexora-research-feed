@@ -1,4 +1,4 @@
-name: NEXORA open-place research feed
+name: NEXORA multi-area dental discovery and evidence
 on:
   schedule:
     - cron: '17 3 * * *'
@@ -16,7 +16,7 @@ concurrency:
 jobs:
   discovery:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,44 +24,65 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install overturemaps
-      - name: Refresh research state from main before rotating
+      - name: Install public-dataset reader
+        run: pip install overturemaps
+      - name: Refresh research state
+        run: git pull --ff-only origin main
+      - name: Discover two US dental metros sequentially
         shell: bash
         run: |
-          git pull --ff-only origin main
-      - name: Rotate US dental research metro
-        shell: bash
-        run: |
+          set -euo pipefail
           areas=(austin houston dallas san_antonio fort_worth new_york los_angeles chicago miami atlanta phoenix seattle)
           mkdir -p state
           index=$(cat state/dental_area_index.txt 2>/dev/null || echo 0)
           if ! [[ "$index" =~ ^[0-9]+$ ]]; then index=0; fi
-          area=${areas[$((index % ${#areas[@]}))]}
-          echo "Researching US dental only in $area (research-only, no sending authorization)"
-          python discover.py --category dental --area "$area" --max-new 500
-          echo "$((index + 1))" > state/dental_area_index.txt
-      - name: Validate research-only CSV size and columns
+          for step in 0 1; do
+            area=${areas[$((index % ${#areas[@]}))]}
+            echo "Research-only US dental business discovery: $area"
+            python discover_multi.py --category dental --area "$area" --max-new 500
+            index=$((index + 1))
+            echo "$index" > state/dental_area_index.txt
+          done
+      - name: Verify official site evidence from archived businesses
         shell: bash
         run: |
+          set -euo pipefail
+          python enrich_verified.py --max-check 400 --workers 8
+      - name: Check archive integrity and original discovery tests
+        shell: bash
+        run: |
+          set -euo pipefail
           python -m unittest discover_test.py
           python - <<'PYCODE'
-          import csv
+          import csv,hashlib,json,re
           from pathlib import Path
-          p=Path('docs/nexora_dental_research.csv')
-          if p.exists():
-              rows=list(csv.DictReader(p.open(newline='',encoding='utf-8')))
-              assert 0<len(rows)<=500, 'NEXORA feed must have 1–500 records'
-              assert all(not r['email'] for r in rows), 'research feed must never approve emails'
-              assert all(r['industry']=='Dental practice' for r in rows)
-              assert p.stat().st_size < 1048576, 'NEXORA feed exceeds 1 MiB'
+          manifest=Path('docs/nexora_dental_batches.json')
+          data=json.loads(manifest.read_text())
+          assert data['version']==1
+          assert len(data['batches'])==len(set(data['batches']))
+          for name in data['batches']:
+              assert re.fullmatch(r'batch_[a-f0-9]{16}\.csv',name)
+              p=manifest.parent/'batches'/name
+              raw=p.read_bytes()
+              assert len(raw)<=1048576
+              assert hashlib.sha256(raw).hexdigest().startswith(name[6:22])
+              with p.open(newline='',encoding='utf-8') as f: rows=list(csv.DictReader(f))
+              assert 1<=len(rows)<=500
+              assert all(not r.get('email') and r.get('industry')=='Dental practice' for r in rows)
+              for r in rows:
+                  if r.get('evidence_email'):
+                      assert r.get('evidence_url','').startswith('https://')
+          print('NEXORA archive integrity OK:',len(data['batches']),'immutable research batches')
           PYCODE
-      - name: Commit changed research-only public feed
+      - name: Commit new research only (never approve sending)
+        shell: bash
         run: |
+          set -euo pipefail
           git config user.name "NEXORA research bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A docs state
           if ! git diff --cached --quiet; then
-            git commit -m 'Archive dental-only research feed'
+            git commit -m 'Archive multi-area dental research and verified contact evidence'
             git pull --rebase origin main
             git push origin HEAD:main
           fi
