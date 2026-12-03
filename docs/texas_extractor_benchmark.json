@@ -1,0 +1,9 @@
+{
+  "sites_tested": 500,
+  "old_sites_with_on_domain_role_email": 24,
+  "new_sites_with_on_domain_role_email": 25,
+  "new_only": 1,
+  "old_only": 0,
+  "method": "Same site list, independent permitted HTTPS fetches; outcomes may change across requests",
+  "not_send_authorization": true
+}
