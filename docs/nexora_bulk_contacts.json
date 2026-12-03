@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "batches": [
+    {
+      "filename": "batch_26572d288761ba9c.csv",
+      "sha256": "26572d288761ba9c0298eb79a54e5ce6556b0fb8107e91e8c49b519db9d3f854",
+      "rows": 116
+    }
+  ]
+}
