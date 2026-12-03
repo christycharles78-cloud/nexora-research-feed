@@ -65,13 +65,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python enrich_verified.py --max-check 400 --priority 100 --workers 8
+          python enrich_verified.py --max-check 1200 --priority 200 --workers 8
+      - name: Export immutable verified-contact CSV batches for native WordPress intake
+        shell: bash
+        run: |
+          set -euo pipefail
+          python collect_verified_contacts.py --batch-size 500
+          python -m py_compile collect_verified_contacts.py
       - name: Check archive integrity and original discovery tests
         shell: bash
         run: |
           set -euo pipefail
           python -m unittest discover_test.py
-          python -m py_compile discover.py discover_multi.py enrich_verified.py osm_dental_source.py
+          python -m py_compile discover.py discover_multi.py enrich_verified.py osm_dental_source.py collect_verified_contacts.py
           python - <<'PYCODE'
           import csv,hashlib,json,re
           from pathlib import Path
