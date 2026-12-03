@@ -6,10 +6,20 @@ on:
     - cron: '47 15 * * *'
     - cron: '47 21 * * *'
   workflow_dispatch:
+    inputs:
+      benchmark_500_sites:
+        description: 'Run optional old-vs-new email extraction comparison on up to 500 real sites'
+        type: boolean
+        required: false
+        default: false
   push:
     branches: [main]
     paths:
       - '.github/workflows/discover.yml'
+      - 'discover_texas.py'
+      - 'enrich_verified.py'
+      - 'supply_metrics.py'
+      - 'benchmark_500_sites.py'
 permissions:
   contents: write
 concurrency:
@@ -27,33 +37,34 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install public-dataset reader
-        run: pip install overturemaps
+        run: pip install overturemaps duckdb
       - name: Refresh research state
         run: git pull --ff-only origin main
-      - name: Discover three US dental metros sequentially
+      - name: Discover statewide Texas dental practices through Overture region filter
+        if: github.event_name != 'schedule' || github.event.schedule == '17 3 * * *'
         shell: bash
         run: |
           set -euo pipefail
-          # Focus the initial research cycle on the current US dental states.
-          areas=(austin houston dallas san_antonio fort_worth el_paso corpus_christi plano arlington_tx miami tampa orlando jacksonville fort_lauderdale fort_myers denver colorado_springs boulder los_angeles san_diego san_francisco sacramento san_jose fresno)
-          mkdir -p state
-          index=$(cat state/dental_area_index.txt 2>/dev/null || echo 0)
-          if ! [[ "$index" =~ ^[0-9]+$ ]]; then index=0; fi
-          succeeded=0
-          for step in 0 1 2; do
-            area=${areas[$((index % ${#areas[@]}))]}
-            echo "Research-only US dental business discovery: $area"
-            if python discover_multi.py --category dental --area "$area" --max-new 500; then
-              succeeded=$((succeeded + 1))
-            else
-              echo "WARNING: public source unavailable for $area; no guessed data published"
+          # Research ALL of TX by place address region, not 2-3 metro boxes.
+          # Bound each GitHub run to 2,000 archived businesses (4 x 500).
+          # The statewide remote query itself is capped at 60k candidate rows.
+          echo "Texas statewide discovery using Overture data release 2026-11-18.0"
+          if timeout --signal TERM --kill-after 30s 1800s python discover_texas.py --max-candidates 60000 --max-batches 4; then
+            echo 'Texas statewide discovery completed' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'WARNING: statewide public-data query unavailable; bounded TX metro fallback activated' | tee -a "$GITHUB_STEP_SUMMARY"
+            succeeded=0
+            for area in austin houston dallas san_antonio; do
+              if timeout --signal TERM --kill-after 10s 180s python discover_multi.py --category dental --area "$area" --max-new 500; then
+                succeeded=$((succeeded+1))
+              else
+                echo "Public metro source unavailable: $area"
+              fi
+            done
+            if [ "$succeeded" -eq 0 ]; then
+              echo 'Neither statewide nor fallback Overture sources succeeded' >&2
+              exit 1
             fi
-            index=$((index + 1))
-            echo "$index" > state/dental_area_index.txt
-          done
-          if [ "$succeeded" -eq 0 ]; then
-            echo "All three public metro source requests failed."
-            exit 1
           fi
       - name: Supplement with open dental records containing explicit business emails
         shell: bash
@@ -66,18 +77,27 @@ jobs:
         run: |
           set -euo pipefail
           python enrich_verified.py --max-check 1200 --priority 200 --workers 8
+      - name: Optional matched 500-site email extractor benchmark
+        if: github.event_name == 'workflow_dispatch' && inputs.benchmark_500_sites == true
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout --signal TERM --kill-after 30s 1800s python benchmark_500_sites.py --sample 500 --workers 8
       - name: Export immutable verified-contact CSV batches for native WordPress intake
         shell: bash
         run: |
           set -euo pipefail
           python collect_verified_contacts.py --batch-size 500
           python -m py_compile collect_verified_contacts.py
+      - name: Report genuinely new unique verified email evidence
+        shell: bash
+        run: python supply_metrics.py
       - name: Check archive integrity and original discovery tests
         shell: bash
         run: |
           set -euo pipefail
-          python -m unittest discover_test.py
-          python -m py_compile discover.py discover_multi.py enrich_verified.py osm_dental_source.py collect_verified_contacts.py
+          python -m unittest discover_test.py test_upstream_850.py
+          python -m py_compile discover.py discover_multi.py discover_texas.py enrich_verified.py osm_dental_source.py collect_verified_contacts.py supply_metrics.py benchmark_500_sites.py
           python - <<'PYCODE'
           import csv,hashlib,json,re
           from pathlib import Path
@@ -107,7 +127,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A docs state
           if ! git diff --cached --quiet; then
-            git commit -m 'Archive multi-area dental research and verified contact evidence'
+            git commit -m 'Archive statewide TX dental research and new email evidence'
             git pull --rebase origin main
             git push origin HEAD:main
           fi
