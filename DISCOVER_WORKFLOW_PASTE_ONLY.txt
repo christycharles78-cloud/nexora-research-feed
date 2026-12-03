@@ -1,0 +1,133 @@
+name: NEXORA multi-area dental discovery and evidence
+on:
+  schedule:
+    - cron: '17 3 * * *'
+    - cron: '17 9 * * *'
+    - cron: '47 15 * * *'
+    - cron: '47 21 * * *'
+  workflow_dispatch:
+    inputs:
+      benchmark_500_sites:
+        description: 'Run optional old-vs-new email extraction comparison on up to 500 real sites'
+        type: boolean
+        required: false
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/discover.yml'
+      - 'discover_texas.py'
+      - 'enrich_verified.py'
+      - 'supply_metrics.py'
+      - 'benchmark_500_sites.py'
+permissions:
+  contents: write
+concurrency:
+  group: nexora-public-feed
+  cancel-in-progress: false
+jobs:
+  discovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install public-dataset reader
+        run: pip install overturemaps duckdb
+      - name: Refresh research state
+        run: git pull --ff-only origin main
+      - name: Discover statewide Texas dental practices through Overture region filter
+        if: github.event_name != 'schedule' || github.event.schedule == '17 3 * * *'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Research ALL of TX by place address region, not 2-3 metro boxes.
+          # Bound each GitHub run to 2,000 archived businesses (4 x 500).
+          # The statewide remote query itself is capped at 60k candidate rows.
+          echo "Texas statewide discovery using Overture data release 2026-11-18.0"
+          if timeout --signal TERM --kill-after 30s 1800s python discover_texas.py --max-candidates 60000 --max-batches 4; then
+            echo 'Texas statewide discovery completed' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'WARNING: statewide public-data query unavailable; bounded TX metro fallback activated' | tee -a "$GITHUB_STEP_SUMMARY"
+            succeeded=0
+            for area in austin houston dallas san_antonio; do
+              if timeout --signal TERM --kill-after 10s 180s python discover_multi.py --category dental --area "$area" --max-new 500; then
+                succeeded=$((succeeded+1))
+              else
+                echo "Public metro source unavailable: $area"
+              fi
+            done
+            if [ "$succeeded" -eq 0 ]; then
+              echo 'Neither statewide nor fallback Overture sources succeeded' >&2
+              exit 1
+            fi
+          fi
+      - name: Supplement with open dental records containing explicit business emails
+        shell: bash
+        run: |
+          # One small, bounded OSM Overpass request per workflow run; a 429 or
+          # temporary public API outage does not discard Overture research.
+          python osm_dental_source.py --max-new 120
+      - name: Verify official site evidence from archived businesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          python enrich_verified.py --max-check 1200 --priority 200 --workers 8
+      - name: Optional matched 500-site email extractor benchmark
+        if: github.event_name == 'workflow_dispatch' && inputs.benchmark_500_sites == true
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout --signal TERM --kill-after 30s 1800s python benchmark_500_sites.py --sample 500 --workers 8
+      - name: Export immutable verified-contact CSV batches for native WordPress intake
+        shell: bash
+        run: |
+          set -euo pipefail
+          python collect_verified_contacts.py --batch-size 500
+          python -m py_compile collect_verified_contacts.py
+      - name: Report genuinely new unique verified email evidence
+        shell: bash
+        run: python supply_metrics.py
+      - name: Check archive integrity and original discovery tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m unittest discover_test.py test_upstream_850.py
+          python -m py_compile discover.py discover_multi.py discover_texas.py enrich_verified.py osm_dental_source.py collect_verified_contacts.py supply_metrics.py benchmark_500_sites.py
+          python - <<'PYCODE'
+          import csv,hashlib,json,re
+          from pathlib import Path
+          manifest=Path('docs/nexora_dental_batches.json')
+          data=json.loads(manifest.read_text())
+          assert data['version']==1
+          assert len(data['batches'])==len(set(data['batches']))
+          for name in data['batches']:
+              assert re.fullmatch(r'batch_[a-f0-9]{16}\.csv',name)
+              p=manifest.parent/'batches'/name
+              raw=p.read_bytes()
+              assert len(raw)<=1048576
+              assert hashlib.sha256(raw).hexdigest().startswith(name[6:22])
+              with p.open(newline='',encoding='utf-8') as f: rows=list(csv.DictReader(f))
+              assert 1<=len(rows)<=500
+              assert all(not r.get('email') and r.get('industry')=='Dental practice' for r in rows)
+              for r in rows:
+                  if r.get('evidence_email'):
+                      assert r.get('evidence_url','').startswith('https://')
+          print('NEXORA archive integrity OK:',len(data['batches']),'immutable research batches')
+          PYCODE
+      - name: Commit new research only (never approve sending)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "NEXORA research bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A docs state
+          if ! git diff --cached --quiet; then
+            git commit -m 'Archive statewide TX dental research and new email evidence'
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi

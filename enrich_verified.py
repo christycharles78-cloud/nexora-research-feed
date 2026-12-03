@@ -25,15 +25,24 @@ from discover import COLUMNS, archive_feed
 UA = 'NEXORA-Research/2.0 (+public business contact evidence)'
 ROLES = {'info','contact','hello','office','frontdesk','front-desk','reception','receptionist',
          'admin','administration','appointments','appointment','support','enquiries',
-         'inquiries','mail','general','sales','booking','bookings','service','team'}
+         'inquiries','mail','general','sales','booking','bookings','service','team',
+         'scheduling','schedule','patientcare','customerservice','frontoffice',
+         'newpatients','newpatient','patientservices','careteam'}
 EMAIL_RE = re.compile(r'(?<![\w.+-])([A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,})(?![\w.-])',re.I)
-LINK_RE = re.compile(r'<a\b[^>]*\bhref\s*=\s*["\']([^"\']+)["\']',re.I)
-CONTACT_RE = re.compile(r'/(?:contact(?:-us)?|contact-info(?:rmation)?|get-in-touch|about(?:-us)?|office(?:s)?|locations?|appointments?|schedule-an-appointment)(?:/|\.(?:html?|php))?$',re.I)
+LINK_RE = re.compile(r'<a\b[^>]*?\bhref\s*=\s*(?:"([^"]+)"|\'([^\']+)\'|([^\s>]+))',re.I)
+CONTACT_RE = re.compile(r'/(?:contact(?:-[a-z0-9-]+)?|contact-info(?:rmation)?|get-in-touch|about(?:-[a-z0-9-]+)?|office(?:s)?|locations?|meet-(?:the-)?team|our-team|team|staff|doctors?|dentists?|appointments?|schedule-an-appointment|request-an-appointment|request-appointment|new-patients?|patient-contact|front-desk)(?:/(?:[a-z0-9-]{1,65}))?(?:/|\.(?:html?|php))?$',re.I)
 HEADER = list(dict.fromkeys(COLUMNS + ['candidate_email','evidence_email','evidence_url']))
 OPENER = build_opener(type('NoRedirect',(HTTPRedirectHandler,),{'redirect_request':lambda self,*args:None})())
 HOST_LOCKS = {}
 HOST_MAP_LOCK = threading.Lock()
+ROBOTS_CACHE = {}  # process-local only: no persistent robots-policy assumptions
 
+
+def same_site_hosts(a,b):
+    """Only allow canonical apex/www variants; never cross to an unrelated host."""
+    aa=str(a).lower().rstrip('.');bb=str(b).lower().rstrip('.')
+    return aa==bb or (aa.removeprefix('www.')==bb.removeprefix('www.') and
+                       (aa.startswith('www.') or bb.startswith('www.')))
 
 def safe_url(url, host=None):
     if not isinstance(url,str) or len(url)>512:
@@ -43,7 +52,7 @@ def safe_url(url, host=None):
         if p.scheme.lower()!='https' or not p.hostname or p.username or p.password or p.port or p.query or p.fragment:
             return False
         domain=p.hostname.lower().rstrip('.')
-        if host and domain!=host:
+        if host and not same_site_hosts(domain,host):
             return False
         if not re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}',domain):
             return False
@@ -63,7 +72,7 @@ def public_dns(host):
 
 
 def request(url,host,max_bytes=130000):
-    if not safe_url(url,host) or not public_dns(host):
+    if not safe_url(url,host) or not public_dns(urlsplit(url).hostname):
         return 0,b'',url
     for _ in range(2):
         try:
@@ -92,15 +101,19 @@ def request(url,host,max_bytes=130000):
 
 
 def get_robots(host):
+    # Concurrent records for one office chain share a single process-local
+    # robots policy. A new GitHub run always retrieves policy afresh.
+    with HOST_MAP_LOCK:
+        if host in ROBOTS_CACHE:return ROBOTS_CACHE[host]
     root='https://'+host+'/robots.txt'
     code,body,_=request(root,host,max_bytes=16000)
-    if code in (404,410):
-        return True
-    if code!=200 or not body:
-        return None
-    robots=RobotFileParser()
-    robots.parse(body.decode('utf-8','replace').splitlines())
-    return robots
+    result=None
+    if code in (404,410):result=True
+    elif code==200 and body:
+        result=RobotFileParser()
+        result.parse(body.decode('utf-8','replace').splitlines())
+    with HOST_MAP_LOCK:ROBOTS_CACHE[host]=result
+    return result
 
 
 def allowed_robots(policy,url):
@@ -124,11 +137,47 @@ def cloudflare_public_emails(html):
     return found
 
 
+def jsonld_role_emails(html):
+    """Addresses explicitly published in structured data on the accessed page.
+
+    Bound sizes and depth; never synthesize addresses. Handles JSON escapes that
+    a raw HTML email regex would miss. On-domain role checks remain downstream.
+    """
+    out=[]
+    for raw in re.findall(r'<script\b[^>]*type=[\"\']application/ld\+json[\"\'][^>]*>(.*?)</script\s*>',html,re.I|re.S)[:12]:
+        try:payload=json.loads(raw.strip())
+        except (ValueError,TypeError):continue
+        stack=[(payload,0)]
+        while stack:
+            node,depth=stack.pop()
+            if depth>7:continue
+            if isinstance(node,dict):
+                for key,value in node.items():
+                    if key.lower()=='email':
+                        if isinstance(value,str):out.append(value)
+                        elif isinstance(value,list):out.extend(v for v in value if isinstance(v,str))
+                    elif isinstance(value,(dict,list)):stack.append((value,depth+1))
+            elif isinstance(node,list):
+                stack.extend((v,depth+1) for v in node[:40])
+    return out[:100]
+
+
 def role_emails(html,host):
     from html import unescape
     source=unescape(html)
     candidates=list(EMAIL_RE.findall(source))
     candidates.extend(cloudflare_public_emails(source))
+    candidates.extend(jsonld_role_emails(source))
+    # Only decode explicitly displayed role [at] website-domain text, never
+    # manufacture a possible email from a business name or arbitrary username.
+    domain=host.removeprefix('www.')
+    displayed_domain=re.escape(domain).replace(r'\.',r'(?:\.|\s*\[dot\]\s*|\s*\(dot\)\s*)')
+    for role in ROLES:
+        expression=(r'(?<![a-z0-9._%+\-])'+re.escape(role)+
+                    r'\s*(?:\[at\]|\(at\)|\s+at\s+)\s*'+displayed_domain+
+                    r'(?![a-z0-9-]|\.[a-z0-9])')
+        if re.search(expression,source,re.I):
+            candidates.append(role+'@'+domain)
     # Decode actual mailto links only; never manufacture addresses from URL noise.
     for hit in re.findall(r'mailto:([^"\'\s<>?#]+)',source,re.I):
         candidates.extend(EMAIL_RE.findall(unquote(hit)))
@@ -145,14 +194,33 @@ def linked_contact_pages(html,current_url,host):
     from html import unescape
     found=[]
     for raw in LINK_RE.findall(html):
-        link=unescape(raw).strip()
+        link=unescape(next((v for v in raw if v), '')).strip()
         if not link or link.startswith(('#','?')):
             continue
         url=urljoin(current_url,link)
         if safe_url(url,host) and CONTACT_RE.search(urlsplit(url).path) and url not in found:
             found.append(url)
-        if len(found)>=3:
+        if len(found)>=8:
             break
+    return found
+
+
+def sitemap_contact_pages(site,host,policy):
+    """Read one robots-permitted sitemap for explicitly listed contact URLs.
+    No nested crawling, guessed URLs, off-domain links or uncontrolled fanout.
+    """
+    url='https://'+host+'/sitemap.xml'
+    if not allowed_robots(policy,url):return []
+    code,data,final=request(url,host,max_bytes=90000)
+    if code!=200 or not data or not allowed_robots(policy,final):return []
+    from html import unescape
+    found=[]
+    for raw in re.findall(r'<loc\s*>\s*([^<]{1,512})\s*</loc\s*>',data.decode('utf-8','replace'),re.I):
+        link=unescape(raw).strip()
+        if (safe_url(link,host) and CONTACT_RE.search(urlsplit(link).path) and
+            allowed_robots(policy,link) and link not in found):
+            found.append(link)
+        if len(found)>=8:break
     return found
 
 
@@ -168,44 +236,74 @@ def verify_one(row):
 
 
 def _verify_site(row,site,host):
+    deadline=time.monotonic()+22  # cap per-site research on shared public hosts
     policy=get_robots(host)
     if not allowed_robots(policy,site):
         return None
     code,body,url=request(site,host)
     if code!=200 or not body or not allowed_robots(policy,url):
         return None
-    html=body.decode('utf-8','replace')
     wanted=str(row.get('candidate_email','')).strip().lower()
-    pages=[(url,html)]
-    for linked in linked_contact_pages(html,url,host)[:3]:
-        if not allowed_robots(policy,linked):
-            continue
-        status,content,final_url=request(linked,host)
-        if status==200 and content and allowed_robots(policy,final_url):
-            pages.append((final_url,content.decode('utf-8','replace')))
-        if len(pages)>=4:
-            break
-    for page_url,page_html in pages:
+    def outcome(page_url,page_html):
         emails=role_emails(page_html,host)
-        if not emails:
-            continue
+        if not emails:return None
         choice=wanted if wanted in emails else emails[0]
         result={k:row.get(k,'') for k in HEADER}
-        result['email']=''  # Always RESEARCH only, never send authorization.
+        result['email']=''   # Research claim only; WordPress independently rechecks.
         result['evidence_email']=choice
         result['evidence_url']=page_url
         return result
+    html=body.decode('utf-8','replace')
+    # Exit as soon as an official page displays the email; avoid downloading
+    # three other contact pages just because the homepage contains their links.
+    found=outcome(url,html)
+    if found:return found
+    # Visit all explicitly linked contact/about/team/location pages first,
+    # then sitemap-advertised pages. No guessed URLs, no uncontrolled crawl.
+    # The first three are broadly comparable with the old extractor; the
+    # remaining pages measure added coverage. One bounded sitemap request.
+    links=linked_contact_pages(html,url,host)
+    if len(links)<6 and time.monotonic()<deadline:
+        for link in sitemap_contact_pages(site,host,policy):
+            if link not in links:links.append(link)
+    for linked in links[:6]:
+        if time.monotonic()>deadline:break
+        if not allowed_robots(policy,linked):continue
+        status,content,final_url=request(linked,host)
+        if status==200 and content and allowed_robots(policy,final_url):
+            found=outcome(final_url,content.decode('utf-8','replace'))
+            if found:return found
     return None
 
 
-def candidate_priority(manifest_path,seen_path,limit=100):
-    """Take newest explicit role-email candidates FIRST, not behind thousands
-    of no-email listings. Never treat the candidate itself as verified. The
-    standard archived cursor still processes all listings in due course."""
+def candidate_priority(manifest_path, seen_path, limit=100, now=None):
+    """Prioritize source-listed role email candidates, retry transient failures.
+
+    The pre-v2 'seen' receipt marked every attempt as permanently completed,
+    including DNS/timeouts. V2 has a separate bounded retry ledger. Existing
+    verified or duplicate evidence remains safe under immutable archive dedupe.
+    """
     if limit<1:return [],set()
+    if now is None:now=int(time.time())
+    ledger_path=seen_path.with_name('contact_priority_retry_v8321.json')
+    try:
+        ledger=json.loads(ledger_path.read_text()) if ledger_path.exists() else {}
+    except (ValueError,OSError):ledger={}
+    if not isinstance(ledger,dict):ledger={}
     manifest=json.loads(manifest_path.read_text(encoding='utf-8'))
-    seen=set(seen_path.read_text(encoding='utf-8').splitlines()) if seen_path.exists() else set()
     selected=[];fresh=set()
+    # A source site already yielding published email evidence need not be
+    # fetched again just because the old priority receipt was unreliable.
+    evidenced=set()
+    for old in manifest.get('batches',[])[-100:]:
+        if not re.fullmatch(r'batch_[a-f0-9]{16}\.csv',old):continue
+        with (manifest_path.parent/'batches'/old).open(newline='',encoding='utf-8') as handle:
+            reader=csv.DictReader(handle)
+            if 'evidence_email' not in (reader.fieldnames or []):continue
+            for line in reader:
+                if line.get('evidence_email'):
+                    evidenced.add((line.get('source_url',''),line.get('website','')))
+    from hashlib import sha256
     for name in reversed(manifest.get('batches',[])[-100:]):
         if not re.fullmatch(r'batch_[a-f0-9]{16}\.csv',name):continue
         p=manifest_path.parent/'batches'/name
@@ -215,12 +313,35 @@ def candidate_priority(manifest_path,seen_path,limit=100):
             for row in reader:
                 candidate=str(row.get('candidate_email','')).strip().lower()
                 site=str(row.get('website','')).strip()
-                if not candidate or not site:continue
-                key=__import__('hashlib').sha256((row.get('source_url','')+'|'+site+'|'+candidate).encode('utf-8')).hexdigest()
-                if key in seen or key in fresh:continue
+                if not candidate or not safe_url(site) or (row.get('source_url',''),site) in evidenced:continue
+                key=sha256((row.get('source_url','')+'|'+site+'|'+candidate).encode()).hexdigest()
+                state=ledger.get(key,{})
+                if (key in fresh or state.get('result')=='confirmed' or
+                    int(state.get('attempts',0))>=3 or int(state.get('retry_after',0))>now):continue
                 selected.append(row);fresh.add(key)
                 if len(selected)>=limit:return selected,fresh
     return selected,fresh
+
+
+def update_priority_ledger(seen_path, rows, results, now=None):
+    """Save priority outcomes only after evidence has been archived successfully."""
+    if now is None:now=int(time.time())
+    path=seen_path.with_name('contact_priority_retry_v8321.json')
+    try:ledger=json.loads(path.read_text()) if path.exists() else {}
+    except (ValueError,OSError):ledger={}
+    if not isinstance(ledger,dict):ledger={}
+    from hashlib import sha256
+    for row,result in zip(rows,results):
+        key=sha256((row.get('source_url','')+'|'+row.get('website','')+'|'+str(row.get('candidate_email','')).strip().lower()).encode()).hexdigest()
+        old=ledger.get(key,{})
+        attempts=min(3,int(old.get('attempts',0))+1)
+        # Retry failures no sooner than 4h then 24h; 3 failures are exhausted.
+        ledger[key]={'attempts':attempts,'result':'confirmed' if result else ('exhausted' if attempts>=3 else 'retry'),
+                     'retry_after':0 if result or attempts>=3 else now+(14400 if attempts==1 else 86400)}
+    path.parent.mkdir(parents=True,exist_ok=True)
+    tmp=path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(ledger,sort_keys=True)+'\n',encoding='utf-8')
+    tmp.replace(path)
 
 
 def process_archives(manifest_path,cursor_path,max_check=360,workers=6,
@@ -231,11 +352,18 @@ def process_archives(manifest_path,cursor_path,max_check=360,workers=6,
     state=json.loads(cursor_path.read_text()) if cursor_path.exists() else {'batch_index':0,'row_offset':0}
     if priority_seen_path is None:
         priority_seen_path=cursor_path.parent/'contact_candidate_priority_seen.txt'
-    priority_rows,priority_keys=candidate_priority(manifest_path,priority_seen_path,min(max_check,priority))
+    priority_rows,_=candidate_priority(manifest_path,priority_seen_path,min(max_check,priority))
+    # Keep the normal cursor moving past contacts whose priority recheck is
+    # explicitly cooling down; otherwise the sequential pass defeats the delay.
+    retry_path=priority_seen_path.with_name('contact_priority_retry_v8321.json')
+    try:retry_ledger=json.loads(retry_path.read_text()) if retry_path.exists() else {}
+    except (ValueError,OSError):retry_ledger={}
+    if not isinstance(retry_ledger,dict):retry_ledger={}
+    from hashlib import sha256
+    due_time=int(time.time())
     i=max(0,int(state.get('batch_index',0)))
     j=max(0,int(state.get('row_offset',0)))
-    work=[]
-    names=doc['batches']
+    work=[];names=doc['batches']
     normal_limit=max(0,max_check-len(priority_rows))
     while i<len(names) and len(work)<normal_limit:
         name=names[i]
@@ -244,23 +372,27 @@ def process_archives(manifest_path,cursor_path,max_check=360,workers=6,
         path=manifest_path.parent/'batches'/name
         with path.open(newline='',encoding='utf-8') as f:
             reader=csv.DictReader(f)
-            # Don't read our own evidence batches back into the verification queue.
             if 'evidence_email' in (reader.fieldnames or []):
                 i+=1;j=0;continue
             rows=list(reader)
         while j<len(rows) and len(work)<normal_limit:
-            work.append(rows[j]);j+=1
-        if j>=len(rows):
-            i+=1;j=0
-    verified=[]
-    # A high-priority candidate can also be at the normal sequential cursor.
-    # Scan it once per run, but still advance the durable normal cursor.
+            row=rows[j];j+=1
+            candidate=str(row.get('candidate_email','')).strip().lower()
+            if candidate:
+                key=sha256((row.get('source_url','')+'|'+row.get('website','')+'|'+candidate).encode()).hexdigest()
+                state=retry_ledger.get(key,{})
+                if (state.get('result')=='confirmed' or int(state.get('attempts',0))>=3 or
+                    int(state.get('retry_after',0))>due_time):
+                    continue
+            work.append(row)
+        if j>=len(rows):i+=1;j=0
     prior_keys={(r.get('source_url',''),r.get('website',''),r.get('candidate_email','')) for r in priority_rows}
     scan_rows=priority_rows+[r for r in work if (r.get('source_url',''),r.get('website',''),r.get('candidate_email','')) not in prior_keys]
+    results=[]
     if scan_rows:
         with ThreadPoolExecutor(max_workers=min(8,max(1,workers))) as pool:
-            for result in pool.map(verify_one,scan_rows):
-                if result:verified.append(result)
+            results=list(pool.map(verify_one,scan_rows))
+    verified=[r for r in results if r]
     for pos in range(0,len(verified),400):
         part=verified[pos:pos+400]
         temp=manifest_path.parent/'evidence.new.csv'
@@ -269,20 +401,15 @@ def process_archives(manifest_path,cursor_path,max_check=360,workers=6,
             writer.writeheader();writer.writerows(part)
         archive_feed(temp,manifest_path)
         temp.unlink()
-    # Save priority receipts only after evidence batches were archived.
-    if priority_keys:
-        priority_seen_path.parent.mkdir(parents=True,exist_ok=True)
-        prior=set(priority_seen_path.read_text(encoding='utf-8').splitlines()) if priority_seen_path.exists() else set()
-        part=priority_seen_path.with_suffix('.tmp')
-        part.write_text('\n'.join(sorted(prior|priority_keys))+'\n',encoding='utf-8')
-        part.replace(priority_seen_path)
+    # An interrupted archive publish must not mark candidates exhausted.
+    if priority_rows:
+        update_priority_ledger(priority_seen_path,priority_rows,results[:len(priority_rows)])
     cursor_path.parent.mkdir(parents=True,exist_ok=True)
     tmp=cursor_path.with_suffix('.tmp')
     tmp.write_text(json.dumps({'batch_index':i,'row_offset':j})+'\n',encoding='utf-8')
     tmp.replace(cursor_path)
     return {'checked':len(scan_rows),'priority_checked':len(priority_rows),'verified':len(verified),
             'cursor':f'{i}:{j}','manifest_batches':len(json.loads(manifest_path.read_text())['batches'])}
-
 
 def main():
     p=argparse.ArgumentParser()
