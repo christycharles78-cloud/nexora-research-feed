@@ -55,16 +55,23 @@ jobs:
             echo "All three public metro source requests failed."
             exit 1
           fi
+      - name: Supplement with open dental records containing explicit business emails
+        shell: bash
+        run: |
+          # One small, bounded OSM Overpass request per workflow run; a 429 or
+          # temporary public API outage does not discard Overture research.
+          python osm_dental_source.py --max-new 120
       - name: Verify official site evidence from archived businesses
         shell: bash
         run: |
           set -euo pipefail
-          python enrich_verified.py --max-check 400 --workers 8
+          python enrich_verified.py --max-check 400 --priority 100 --workers 8
       - name: Check archive integrity and original discovery tests
         shell: bash
         run: |
           set -euo pipefail
           python -m unittest discover_test.py
+          python -m py_compile discover.py discover_multi.py enrich_verified.py osm_dental_source.py
           python - <<'PYCODE'
           import csv,hashlib,json,re
           from pathlib import Path
