@@ -2,7 +2,9 @@ name: NEXORA multi-area dental discovery and evidence
 on:
   schedule:
     - cron: '17 3 * * *'
+    - cron: '17 9 * * *'
     - cron: '47 15 * * *'
+    - cron: '47 21 * * *'
   workflow_dispatch:
   push:
     branches: [main]
@@ -28,21 +30,31 @@ jobs:
         run: pip install overturemaps
       - name: Refresh research state
         run: git pull --ff-only origin main
-      - name: Discover two US dental metros sequentially
+      - name: Discover three US dental metros sequentially
         shell: bash
         run: |
           set -euo pipefail
-          areas=(austin houston dallas san_antonio fort_worth new_york los_angeles chicago miami atlanta phoenix seattle)
+          # Focus the initial research cycle on the current US dental states.
+          areas=(austin houston dallas san_antonio fort_worth el_paso corpus_christi plano arlington_tx miami tampa orlando jacksonville fort_lauderdale fort_myers denver colorado_springs boulder los_angeles san_diego san_francisco sacramento san_jose fresno)
           mkdir -p state
           index=$(cat state/dental_area_index.txt 2>/dev/null || echo 0)
           if ! [[ "$index" =~ ^[0-9]+$ ]]; then index=0; fi
-          for step in 0 1; do
+          succeeded=0
+          for step in 0 1 2; do
             area=${areas[$((index % ${#areas[@]}))]}
             echo "Research-only US dental business discovery: $area"
-            python discover_multi.py --category dental --area "$area" --max-new 500
+            if python discover_multi.py --category dental --area "$area" --max-new 500; then
+              succeeded=$((succeeded + 1))
+            else
+              echo "WARNING: public source unavailable for $area; no guessed data published"
+            fi
             index=$((index + 1))
             echo "$index" > state/dental_area_index.txt
           done
+          if [ "$succeeded" -eq 0 ]; then
+            echo "All three public metro source requests failed."
+            exit 1
+          fi
       - name: Verify official site evidence from archived businesses
         shell: bash
         run: |
