@@ -7,6 +7,7 @@ immutable CSV batches; WordPress must independently confirm page content.
 """
 import argparse
 import csv
+import http.client
 import ipaddress
 import json
 import re
@@ -90,13 +91,18 @@ def request(url,host,max_bytes=130000):
             return exc.code,b'',url
         except (URLError,TimeoutError,ssl.SSLError,OSError):
             return 0,b'',url
-        with response:
-            code=response.status
-            content_type=response.headers.get('Content-Type','').lower()
-            if content_type and not any(t in content_type for t in ('text/html','text/plain','application/xhtml+xml')):
-                return code,b'',url
-            content=response.read(max_bytes+1)
-            return (code, content if len(content)<=max_bytes else b'',url)
+        try:
+            # Sites may time out *after* response headers, during chunked
+            # body reads. One slow website must not abort the entire workflow.
+            with response:
+                code=response.status
+                content_type=response.headers.get('Content-Type','').lower()
+                if content_type and not any(t in content_type for t in ('text/html','text/plain','application/xhtml+xml')):
+                    return code,b'',url
+                content=response.read(max_bytes+1)
+                return (code, content if len(content)<=max_bytes else b'',url)
+        except (URLError, TimeoutError, ssl.SSLError, OSError, http.client.HTTPException):
+            return 0,b'',url
     return 0,b'',url
 
 
