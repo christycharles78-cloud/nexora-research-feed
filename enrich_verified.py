@@ -107,10 +107,28 @@ def allowed_robots(policy,url):
     return policy is True or (policy is not None and policy.can_fetch(UA,url))
 
 
+def cloudflare_public_emails(html):
+    """Decode addresses explicitly published in data-cfemail on the accessed HTML.
+    This only translates a site's public email protection format; it never
+    constructs an address by guessing a name/domain pair."""
+    matches=re.findall(r'data-cfemail=["\']([0-9a-fA-F]{8,508})["\']',html)
+    found=[]
+    for encoded in matches:
+        if len(encoded)%2:continue
+        try:
+            raw=bytes.fromhex(encoded)
+            address=''.join(chr(x^raw[0]) for x in raw[1:]).lower()
+        except (ValueError,IndexError):continue
+        if len(address)<=254 and EMAIL_RE.fullmatch(address):
+            found.append(address)
+    return found
+
+
 def role_emails(html,host):
     from html import unescape
     source=unescape(html)
     candidates=list(EMAIL_RE.findall(source))
+    candidates.extend(cloudflare_public_emails(source))
     # Decode actual mailto links only; never manufacture addresses from URL noise.
     for hit in re.findall(r'mailto:([^"\'\s<>?#]+)',source,re.I):
         candidates.extend(EMAIL_RE.findall(unquote(hit)))
@@ -180,16 +198,46 @@ def _verify_site(row,site,host):
     return None
 
 
-def process_archives(manifest_path,cursor_path,max_check=360,workers=6):
+def candidate_priority(manifest_path,seen_path,limit=100):
+    """Take newest explicit role-email candidates FIRST, not behind thousands
+    of no-email listings. Never treat the candidate itself as verified. The
+    standard archived cursor still processes all listings in due course."""
+    if limit<1:return [],set()
+    manifest=json.loads(manifest_path.read_text(encoding='utf-8'))
+    seen=set(seen_path.read_text(encoding='utf-8').splitlines()) if seen_path.exists() else set()
+    selected=[];fresh=set()
+    for name in reversed(manifest.get('batches',[])[-100:]):
+        if not re.fullmatch(r'batch_[a-f0-9]{16}\.csv',name):continue
+        p=manifest_path.parent/'batches'/name
+        with p.open(newline='',encoding='utf-8') as f:
+            reader=csv.DictReader(f)
+            if 'evidence_email' in (reader.fieldnames or []):continue
+            for row in reader:
+                candidate=str(row.get('candidate_email','')).strip().lower()
+                site=str(row.get('website','')).strip()
+                if not candidate or not site:continue
+                key=__import__('hashlib').sha256((row.get('source_url','')+'|'+site+'|'+candidate).encode('utf-8')).hexdigest()
+                if key in seen or key in fresh:continue
+                selected.append(row);fresh.add(key)
+                if len(selected)>=limit:return selected,fresh
+    return selected,fresh
+
+
+def process_archives(manifest_path,cursor_path,max_check=360,workers=6,
+                     priority_seen_path=None,priority=100):
     doc=json.loads(manifest_path.read_text(encoding='utf-8'))
     if doc.get('version')!=1 or not isinstance(doc.get('batches'),list):
         raise ValueError('Invalid source manifest')
     state=json.loads(cursor_path.read_text()) if cursor_path.exists() else {'batch_index':0,'row_offset':0}
+    if priority_seen_path is None:
+        priority_seen_path=cursor_path.parent/'contact_candidate_priority_seen.txt'
+    priority_rows,priority_keys=candidate_priority(manifest_path,priority_seen_path,min(max_check,priority))
     i=max(0,int(state.get('batch_index',0)))
     j=max(0,int(state.get('row_offset',0)))
     work=[]
     names=doc['batches']
-    while i<len(names) and len(work)<max_check:
+    normal_limit=max(0,max_check-len(priority_rows))
+    while i<len(names) and len(work)<normal_limit:
         name=names[i]
         if not re.fullmatch(r'batch_[a-f0-9]{16}\.csv',name):
             raise ValueError('Invalid archive filename')
@@ -200,14 +248,18 @@ def process_archives(manifest_path,cursor_path,max_check=360,workers=6):
             if 'evidence_email' in (reader.fieldnames or []):
                 i+=1;j=0;continue
             rows=list(reader)
-        while j<len(rows) and len(work)<max_check:
+        while j<len(rows) and len(work)<normal_limit:
             work.append(rows[j]);j+=1
         if j>=len(rows):
             i+=1;j=0
     verified=[]
-    if work:
+    # A high-priority candidate can also be at the normal sequential cursor.
+    # Scan it once per run, but still advance the durable normal cursor.
+    prior_keys={(r.get('source_url',''),r.get('website',''),r.get('candidate_email','')) for r in priority_rows}
+    scan_rows=priority_rows+[r for r in work if (r.get('source_url',''),r.get('website',''),r.get('candidate_email','')) not in prior_keys]
+    if scan_rows:
         with ThreadPoolExecutor(max_workers=min(8,max(1,workers))) as pool:
-            for result in pool.map(verify_one,work):
+            for result in pool.map(verify_one,scan_rows):
                 if result:verified.append(result)
     for pos in range(0,len(verified),400):
         part=verified[pos:pos+400]
@@ -217,11 +269,19 @@ def process_archives(manifest_path,cursor_path,max_check=360,workers=6):
             writer.writeheader();writer.writerows(part)
         archive_feed(temp,manifest_path)
         temp.unlink()
+    # Save priority receipts only after evidence batches were archived.
+    if priority_keys:
+        priority_seen_path.parent.mkdir(parents=True,exist_ok=True)
+        prior=set(priority_seen_path.read_text(encoding='utf-8').splitlines()) if priority_seen_path.exists() else set()
+        part=priority_seen_path.with_suffix('.tmp')
+        part.write_text('\n'.join(sorted(prior|priority_keys))+'\n',encoding='utf-8')
+        part.replace(priority_seen_path)
     cursor_path.parent.mkdir(parents=True,exist_ok=True)
     tmp=cursor_path.with_suffix('.tmp')
     tmp.write_text(json.dumps({'batch_index':i,'row_offset':j})+'\n',encoding='utf-8')
     tmp.replace(cursor_path)
-    return {'checked':len(work),'verified':len(verified),'cursor':f'{i}:{j}','manifest_batches':len(json.loads(manifest_path.read_text())['batches'])}
+    return {'checked':len(scan_rows),'priority_checked':len(priority_rows),'verified':len(verified),
+            'cursor':f'{i}:{j}','manifest_batches':len(json.loads(manifest_path.read_text())['batches'])}
 
 
 def main():
@@ -230,12 +290,13 @@ def main():
     p.add_argument('--cursor',type=Path,default=Path('state/contact_evidence_cursor.json'))
     p.add_argument('--max-check',type=int,default=360)
     p.add_argument('--workers',type=int,default=6)
+    p.add_argument('--priority',type=int,default=100)
     args=p.parse_args()
-    if not 1<=args.max_check<=1200 or not 1<=args.workers<=8:
+    if not 1<=args.max_check<=1200 or not 1<=args.workers<=8 or not 0<=args.priority<=200:
         p.error('Bounded max-check 1..1200; workers 1..8')
     if not args.manifest.exists():
         print('No archive yet; nothing to verify');return
-    stats=process_archives(args.manifest,args.cursor,args.max_check,args.workers)
-    print('NEXORA: source websites checked {checked}, published on-domain role emails {verified}; archive {manifest_batches} batches; next source cursor {cursor}. All evidence is research-only.'.format(**stats))
+    stats=process_archives(args.manifest,args.cursor,args.max_check,args.workers,priority=args.priority)
+    print('NEXORA: source websites checked {checked} (priority candidates {priority_checked}), published on-domain role emails {verified}; archive {manifest_batches} batches; next source cursor {cursor}. All evidence is research-only.'.format(**stats))
 
 if __name__=='__main__':main()
