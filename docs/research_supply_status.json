@@ -1,10 +1,10 @@
 {
-  "timestamp_utc": "2026-12-04T18:26:42.911844+00:00",
-  "research_business_rows": 10587,
-  "unique_research_domains": 8083,
-  "published_email_evidence_rows": 567,
-  "unique_verified_email_count": 468,
-  "new_unique_email_since_previous_run": 59,
+  "timestamp_utc": "2026-12-04T18:34:59.840163+00:00",
+  "research_business_rows": 11956,
+  "unique_research_domains": 9041,
+  "published_email_evidence_rows": 641,
+  "unique_verified_email_count": 533,
+  "new_unique_email_since_previous_run": 65,
   "historical_baseline_initialized": false,
   "invalid_or_off_domain_evidence_rows": 0,
   "pipeline_note": "Research-only: WordPress must verify source and eligibility"
