@@ -1,0 +1,85 @@
+name: NEXORA bounded FL CO CA dental research
+"on":
+  schedule:
+    - cron: '37 5 * * *'   # Florida
+    - cron: '37 11 * * *'  # Colorado
+    - cron: '37 17 * * *'  # California
+  workflow_dispatch:
+    inputs:
+      state:
+        description: 'Additional US state to discover (research-only)'
+        type: choice
+        required: true
+        default: FL
+        options:
+          - FL
+          - CO
+          - CA
+permissions:
+  contents: write
+concurrency:
+  group: nexora-public-feed
+  cancel-in-progress: false
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 85
+    env:
+      DISPATCH_STATE: ${{ inputs.state }}
+      CRON_VALUE: ${{ github.event.schedule }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install public dataset reader
+        run: pip install duckdb overturemaps
+      - name: Refresh existing research state
+        run: git pull --ff-only origin main
+      - name: Discover one additional approved US state
+        shell: bash
+        run: |
+          set -euo pipefail
+          state="$DISPATCH_STATE"
+          if [[ "$GITHUB_EVENT_NAME" == 'schedule' ]]; then
+            case "$CRON_VALUE" in
+              '37 5 * * *') state=FL ;;
+              '37 11 * * *') state=CO ;;
+              '37 17 * * *') state=CA ;;
+              *) echo 'Unrecognized discovery schedule' >&2; exit 1 ;;
+            esac
+          fi
+          case "$state" in FL|CO|CA) ;; *) echo 'Unsupported state' >&2; exit 1;; esac
+          echo "NEXORA research-only state: $state" | tee -a "$GITHUB_STEP_SUMMARY"
+          timeout --signal TERM --kill-after 30s 1800s python discover_states.py --state "$state" --max-candidates 60000 --max-batches 4
+      - name: Independently research official-site published-email evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          python enrich_verified.py --max-check 1200 --priority 200 --workers 8
+      - name: Export only documented published-email evidence to immutable WordPress batches
+        shell: bash
+        run: |
+          set -euo pipefail
+          python collect_verified_contacts.py --batch-size 500
+          python supply_metrics.py
+      - name: Source integrity and state expansion unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m py_compile discover_states.py discover_texas.py discover.py discover_multi.py enrich_verified.py collect_verified_contacts.py
+          python -m unittest discover_test.py test_upstream_850.py test_discover_states.py
+      - name: Commit research-only updates
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'NEXORA research bot'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A docs state
+          if ! git diff --cached --quiet; then
+            git commit -m 'Archive additional US dental evidence (research only)'
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
