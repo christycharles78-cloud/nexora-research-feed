@@ -55,6 +55,11 @@
       "filename": "batch_4de6de4868e08ab0.csv",
       "sha256": "4de6de4868e08ab0e4ed3e0e18502d10d20353b35d13a07fb9058697bc128835",
       "rows": 49
+    },
+    {
+      "filename": "batch_12d566f7425956e5.csv",
+      "sha256": "12d566f7425956e5ca538061652571c9dbd0728f9a5d7ef614b30995a69a49f0",
+      "rows": 40
     }
   ]
 }
