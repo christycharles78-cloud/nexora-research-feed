@@ -3,11 +3,11 @@ on:
   workflow_dispatch:
     inputs:
       max_sites:
-        description: 'Bounded count of source-listed dental websites (1-500)'
+        description: 'Bounded count of source-listed websites from verified-contact research batches'
         required: true
-        default: '50'
+        default: '25'
         type: choice
-        options: ['10','25','50','100']
+        options: ['10', '25', '50', '100']
 permissions:
   contents: read
 jobs:
@@ -19,24 +19,92 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Stage observation scripts from existing workflow directory
+      - name: Stage existing read-only observation scripts
         run: |
           set -euo pipefail
           test -f .github/workflows/website_observations.py
           test -f .github/workflows/test_website_observations.py
-          cp .github/workflows/website_observations.py ./website_observations.py
-          cp .github/workflows/test_website_observations.py ./test_website_observations.py
-          echo "Observation scripts staged at repository root."
+          cp .github/workflows/website_observations.py website_observations.py
+          cp .github/workflows/test_website_observations.py test_website_observations.py
+          # The existing bounded HTML fetch rejects pages larger than 130 KB.
+          # Increase only the maximum returned public HTML for this run; keep
+          # HTTPS, public-DNS, robots, redirect, same-host and timeout guards.
+          python - <<'PY'
+          from pathlib import Path
+          p = Path('website_observations.py')
+          source = p.read_text(encoding='utf-8')
+          old = 'request(url,host,max_bytes=130000)'
+          if source.count(old) != 1:
+              raise SystemExit('Unexpected observation runner version: no unsafe automatic patch')
+          p.write_text(source.replace(old, 'request(url,host,max_bytes=500000)'), encoding='utf-8')
+          PY
       - name: Unit tests and source validation
         run: |
+          set -euo pipefail
           python -m py_compile website_observations.py test_website_observations.py
           python -m unittest -v test_website_observations.py
-      - name: Research-only HTTPS observations (never sends)
+      - name: Build read-only observation input from published verified-contact batches
         run: |
-          python website_observations.py --input docs/nexora_dental_research.csv --output website_observation_audit.csv --limit "${{ inputs.max_sites }}"
-      - name: Downloadable audit artifact (not imported into NEXORA)
+          python - <<'PY'
+          import csv, json, re
+          from pathlib import Path
+          manifest = json.loads(Path('docs/nexora_bulk_contacts.json').read_text(encoding='utf-8'))
+          batches = manifest.get('batches', [])
+          seen = set()
+          count = 0
+          with Path('observation_input.csv').open('w', newline='', encoding='utf-8') as target:
+              writer = csv.DictWriter(target, fieldnames=['business_name', 'website'])
+              writer.writeheader()
+              for item in batches:
+                  filename = item.get('filename', '') if isinstance(item, dict) else ''
+                  if not re.fullmatch(r'batch_[0-9a-f]{16}\.csv', filename):
+                      raise SystemExit('Unexpected batch filename in local manifest')
+                  path = Path('docs/bulk_contacts') / filename
+                  if not path.is_file():
+                      raise SystemExit(f'Missing source batch: {filename}')
+                  with path.open(newline='', encoding='utf-8-sig') as f:
+                      for row in csv.DictReader(f):
+                          site = (row.get('website') or '').strip()
+                          name = (row.get('business_name') or '').strip()
+                          key = site.casefold().rstrip('/')
+                          if not site or not name or key in seen:
+                              continue
+                          seen.add(key)
+                          writer.writerow({'business_name': name, 'website': site})
+                          count += 1
+          if count < 10:
+              raise SystemExit('Not enough distinct source-listed websites to run a useful audit')
+          print(f'Prepared {count} unique source-listed websites; no CRM changes or outbound messages')
+          PY
+      - name: Inspect bounded public HTTPS pages without sending
+        env:
+          MAX_SITES: ${{ inputs.max_sites }}
+        run: |
+          set -euo pipefail
+          python website_observations.py --input observation_input.csv --output website_observation_audit.csv --limit "$MAX_SITES"
+      - name: Print honest audit yield and uncertainty
+        run: |
+          python - <<'PY'
+          import csv, collections
+          with open('website_observation_audit.csv', encoding='utf-8', newline='') as f:
+              records = list(csv.DictReader(f))
+          sites = {r['website'] for r in records}
+          usable = {r['website'] for r in records if r['observation'] == 'https_html_fetched' and r['result'] == 'observed'}
+          unknown = [r for r in records if r['observation'] == 'inspection' and r['result'] == 'unknown']
+          reasons = collections.Counter(r['evidence'] for r in unknown)
+          body = [f'Total selected websites: {len(sites)}', f'Usable HTML: {len(usable)}',
+                  f'Unknown / inaccessible: {len(unknown)}',
+                  'Unknown outcomes must not be classified as poor websites.']
+          body += [f'- {n} x {reason}' for reason,n in reasons.most_common()]
+          report = '\n'.join(body) + '\n'
+          print(report)
+          with open('observation_summary.txt', 'w', encoding='utf-8') as f: f.write(report)
+          PY
+      - name: Downloadable research artifacts (not imported into NEXORA)
         uses: actions/upload-artifact@v4
         with:
           name: nexora-website-observations
-          path: website_observation_audit.csv
+          path: |
+            website_observation_audit.csv
+            observation_summary.txt
           retention-days: 7
