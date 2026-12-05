@@ -1,0 +1,204 @@
+name: NEXORA full-archive website observations (research only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.count.outputs.shards }}
+      total: ${{ steps.count.outputs.total }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: count
+        name: Count unique source-listed websites and prepare bounded shards
+        shell: bash
+        run: |
+          python - <<'PY'
+          import csv, json, os, re
+          from pathlib import Path
+          manifest = json.loads(Path('docs/nexora_bulk_contacts.json').read_text(encoding='utf-8'))
+          seen = set()
+          for item in manifest.get('batches', []):
+              filename = item.get('filename', '') if isinstance(item, dict) else ''
+              if not re.fullmatch(r'batch_[0-9a-f]{16}\.csv', filename):
+                  raise SystemExit('Invalid filename in verified-contact manifest')
+              path = Path('docs/bulk_contacts') / filename
+              if not path.is_file():
+                  raise SystemExit(f'Missing source batch: {filename}')
+              with path.open(encoding='utf-8-sig', newline='') as f:
+                  for row in csv.DictReader(f):
+                      site = (row.get('website') or '').strip()
+                      name = (row.get('business_name') or '').strip()
+                      if site and name:
+                          seen.add(site.casefold().rstrip('/'))
+          total = len(seen)
+          if not (1 <= total <= 10000):
+              raise SystemExit(f'Unexpected research pool size: {total}')
+          shards = list(range((total + 99) // 100))
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
+              f.write('shards=' + json.dumps(shards, separators=(',', ':')) + '\n')
+              f.write('total=' + str(total) + '\n')
+          print(f'Prepared {total} distinct source-listed websites in {len(shards)} read-only shards')
+          PY
+
+  observe:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        shard: ${{ fromJSON(needs.prepare.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Stage existing read-only scripts and honor same public fetch safeguards
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f .github/workflows/website_observations.py
+          test -f .github/workflows/test_website_observations.py
+          cp .github/workflows/website_observations.py website_observations.py
+          cp .github/workflows/test_website_observations.py test_website_observations.py
+          python - <<'PY'
+          from pathlib import Path
+          p = Path('website_observations.py')
+          source = p.read_text(encoding='utf-8')
+          old = 'request(url,host,max_bytes=130000)'
+          if source.count(old) != 1:
+              raise SystemExit('Observation runner version changed; fail closed')
+          p.write_text(source.replace(old, 'request(url,host,max_bytes=500000)'), encoding='utf-8')
+          PY
+          python -m py_compile website_observations.py test_website_observations.py
+          python -m unittest -q test_website_observations.py
+      - name: Build unique non-overlapping shard of 100 verified-source websites
+        env:
+          SHARD: ${{ matrix.shard }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import csv, json, os, re
+          from pathlib import Path
+          manifest = json.loads(Path('docs/nexora_bulk_contacts.json').read_text(encoding='utf-8'))
+          seen = set()
+          sites = []
+          for item in manifest.get('batches', []):
+              filename = item.get('filename', '') if isinstance(item, dict) else ''
+              if not re.fullmatch(r'batch_[0-9a-f]{16}\.csv', filename):
+                  raise SystemExit('Invalid source filename in manifest')
+              path = Path('docs/bulk_contacts') / filename
+              if not path.is_file():
+                  raise SystemExit(f'Missing source batch {filename}')
+              with path.open(encoding='utf-8-sig', newline='') as f:
+                  for row in csv.DictReader(f):
+                      site = (row.get('website') or '').strip()
+                      name = (row.get('business_name') or '').strip()
+                      key = site.casefold().rstrip('/')
+                      if site and name and key not in seen:
+                          seen.add(key)
+                          sites.append({'website': site, 'business_name': name})
+          shard = int(os.environ['SHARD'])
+          selected = sites[shard * 100:(shard + 1) * 100]
+          if not selected:
+              raise SystemExit(f'No sites in shard {shard}')
+          with Path('observation_input.csv').open('w', newline='', encoding='utf-8') as f:
+              w = csv.DictWriter(f, fieldnames=['business_name','website'])
+              w.writeheader()
+              w.writerows(selected)
+          print(f'Shard {shard}: selected {len(selected)} unique websites, rows {shard*100+1}–{shard*100+len(selected)} of {len(sites)}')
+          PY
+      - name: Observe public HTTPS pages (no CRM writes or mail sending)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python website_observations.py --input observation_input.csv --output website_observation_audit.csv --limit 100
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexora-observations-part-${{ matrix.shard }}
+          path: website_observation_audit.csv
+          retention-days: 7
+          if-no-files-found: error
+
+  consolidate:
+    needs: [prepare, observe]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nexora-observations-part-*
+          path: parts
+      - name: Merge every shard, summarize evidence, and prepare page-level shortlist
+        env:
+          EXPECTED_TOTAL: ${{ needs.prepare.outputs.total }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import csv, collections, os
+          from pathlib import Path
+          files = sorted(Path('parts').glob('nexora-observations-part-*/website_observation_audit.csv'))
+          if not files:
+              raise SystemExit('No observation artifacts found')
+          records = []
+          fields = None
+          for file in files:
+              with file.open(encoding='utf-8-sig', newline='') as f:
+                  reader = csv.DictReader(f)
+                  if fields is None:
+                      fields = reader.fieldnames
+                  elif reader.fieldnames != fields:
+                      raise SystemExit('Observation schema mismatch between shards')
+                  records.extend(reader)
+          websites = {r['website'].casefold().rstrip('/') for r in records}
+          expected = int(os.environ['EXPECTED_TOTAL'])
+          if len(websites) != expected:
+              raise SystemExit(f'Shard coverage mismatch: {len(websites)} unique websites vs {expected} expected')
+          with Path('website_observation_full_audit.csv').open('w', encoding='utf-8', newline='') as f:
+              w = csv.DictWriter(f, fieldnames=fields)
+              w.writeheader(); w.writerows(records)
+          usable = {r['website'].casefold().rstrip('/') for r in records if r['observation']=='https_html_fetched' and r['result']=='observed'}
+          unknown = [r for r in records if r['observation']=='inspection' and r['result']=='unknown']
+          reasons = collections.Counter(r['evidence'] for r in unknown)
+          summaries = [
+              f'Source-listed websites covered: {len(websites)}',
+              f'Inspectable HTTPS pages: {len(usable)}',
+              f'Unknown / inaccessible websites: {len(unknown)}',
+              'Unobserved page features are NOT proof that the whole website lacks them.',
+              'Research only: no contact approval, CRM mutation or emails sent.',
+          ]
+          for kind in ('viewport_meta','meta_description','onsite_booking_link','booking_keyword','copyright_year'):
+              count = collections.Counter(r['result'] for r in records if r['observation']==kind)
+              summaries.append(f'{kind}: observed={count["observed"]}, not_observed={count["not_observed"]}')
+          summaries += [f'Unknown reason ({n}): {why}' for why,n in reasons.most_common()]
+          report = '\n'.join(summaries) + '\n'
+          Path('website_observation_full_summary.txt').write_text(report, encoding='utf-8')
+          print(report)
+          wanted = {'viewport_meta','meta_description','onsite_booking_link'}
+          shortlist = [dict(business_name=r['business_name'],website=r['website'],page_url=r['page_url'],
+                            observation=r['observation'],result=r['result'],evidence=r['evidence'],
+                            interpretation=r['interpretation'],observed_utc=r['observed_utc'])
+                       for r in records if r['observation'] in wanted and r['result']=='not_observed' and
+                       r['website'].casefold().rstrip('/') in usable]
+          with Path('website_observation_page_level_review.csv').open('w', encoding='utf-8', newline='') as f:
+              keys = ['business_name','website','page_url','observation','result','evidence','interpretation','observed_utc']
+              w = csv.DictWriter(f, fieldnames=keys)
+              w.writeheader(); w.writerows(shortlist)
+          print(f'Page-level review rows: {len(shortlist)}. A human must verify before outreach.')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexora-full-archive-observation-report
+          path: |
+            website_observation_full_audit.csv
+            website_observation_full_summary.txt
+            website_observation_page_level_review.csv
+          retention-days: 14
+          if-no-files-found: error
