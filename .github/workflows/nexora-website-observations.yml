@@ -1,0 +1,34 @@
+name: NEXORA owner-controlled website observations (research only)
+on:
+  workflow_dispatch:
+    inputs:
+      max_sites:
+        description: 'Bounded count of source-listed dental websites (1-500)'
+        required: true
+        default: '50'
+        type: choice
+        options: ['10','25','50','100']
+permissions:
+  contents: read
+jobs:
+  observations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Unit tests and source validation
+        run: |
+          python -m py_compile website_observations.py test_website_observations.py
+          python -m unittest -v test_website_observations.py
+      - name: Research-only HTTPS observations (never sends)
+        run: |
+          python website_observations.py --input docs/nexora_dental_research.csv --output website_observation_audit.csv --limit "${{ inputs.max_sites }}"
+      - name: Downloadable audit artifact (not imported into NEXORA)
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexora-website-observations
+          path: website_observation_audit.csv
+          retention-days: 7
