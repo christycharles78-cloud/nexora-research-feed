@@ -19,6 +19,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Stage observation scripts from existing workflow directory
+        run: |
+          set -euo pipefail
+          test -f .github/workflows/website_observations.py
+          test -f .github/workflows/test_website_observations.py
+          cp .github/workflows/website_observations.py ./website_observations.py
+          cp .github/workflows/test_website_observations.py ./test_website_observations.py
+          echo "Observation scripts staged at repository root."
       - name: Unit tests and source validation
         run: |
           python -m py_compile website_observations.py test_website_observations.py
