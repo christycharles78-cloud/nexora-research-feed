@@ -1,0 +1,4 @@
+business_name,industry,city,region,country,address,website,email,phone,source_url,source_name,candidate_email
+New Face Dentistry,Dental practice,Atlanta,US-GA,United States,700 Morosgo Drive Northeast,https://www.newfacedentistry.com/,,,https://www.openstreetmap.org/node/12167527987,OpenStreetMap contributors,info@newfacedentistry.com
+Zentooth,Dental practice,Atlanta,US-GA,United States,999 Peachtree Street Northeast,https://www.zentooth.com/,,,https://www.openstreetmap.org/node/13201839102,OpenStreetMap contributors,office@zentooth.com
+Birdi Dental,Dental practice,Atlanta,US-GA,United States,,https://birdidental.com/,,,https://www.openstreetmap.org/node/14304782750,OpenStreetMap contributors,info@birdidental.com
