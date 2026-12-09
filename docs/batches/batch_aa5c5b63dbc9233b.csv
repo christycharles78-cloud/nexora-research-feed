@@ -1,0 +1,5 @@
+business_name,industry,city,region,country,address,website,email,phone,source_url,source_name,candidate_email
+Dental Smiles Family and Cosmetic,Dental practice,Austin,US-TX,United States,1201 Barbara Jordan Boulevard,https://mydentalsmiles.com/,,,https://www.openstreetmap.org/node/2992260020,OpenStreetMap contributors,info@mydentalsmiles.com
+Groovy Molar,Dental practice,Austin,US-TX,United States,,https://groovymolar.com/,,,https://www.openstreetmap.org/node/10265147209,OpenStreetMap contributors,info@groovymolar.com
+Jensen Pediatric Dentistry,Dental practice,West Lake Hills,US-TX,United States,3801 Bee Caves Road,https://www.jensenpediatricdentistry.com/,,,https://www.openstreetmap.org/node/13143239031,OpenStreetMap contributors,info@jensenpediatricdentistry.com
+Austin Emergency Dental,Dental practice,Austin,US-TX,United States,2500 West William Cannon Drive,https://emergencydentalaustin.com/,,,https://www.openstreetmap.org/node/14273202251,OpenStreetMap contributors,admin@emergencydentalaustin.com
