@@ -1,0 +1,4 @@
+business_name,industry,city,region,country,address,website,email,phone,source_url,source_name,candidate_email
+DentalWorks-Jenkintown,Dental practice,Santa Ana,US-CA,United States,2701 W 1st St,https://www.westerndental.com/,,,https://docs.overturemaps.org/guides/places/,"Overture Maps Places, place ID 2629e08d-8700-486c-830b-52f56c4b8392",
+Bright Now Dental,Dental practice,Lancaster,US-CA,United States,43456 10th St W,https://www.brightnow.com/,,,https://docs.overturemaps.org/guides/places/,"Overture Maps Places, place ID 473f780b-2c8f-40d6-b16d-8f5ab26f4eaa",
+Gentle Dental Rocklin,Dental practice,Rocklin,US-CA,United States,6000 Fairway Dr Ste 16,https://www.interdent.com/,,,https://docs.overturemaps.org/guides/places/,"Overture Maps Places, place ID e38caeab-77f3-45d0-b669-fb7d45b8ce1e",
