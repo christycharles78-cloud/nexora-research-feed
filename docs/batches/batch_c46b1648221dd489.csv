@@ -1,0 +1,4 @@
+business_name,industry,city,region,country,address,website,email,phone,source_url,source_name,candidate_email
+Dr. Steven A. Rosenberg and Associates,Dental practice,Plantation,US-FL,United States,7500 Northwest 5th Street,https://www.rosenbergsmiles.com/,,,https://www.openstreetmap.org/node/5677693704,OpenStreetMap contributors,frontdesk@rosenbergsmiles.com
+"Dr. Max Zaslavsky, DMD",Dental practice,Oakland Park,US-FL,United States,3400 Northeast 12th Avenue,https://www.bestdentistfortlauderdale.com/,,,https://www.openstreetmap.org/node/11811269339,OpenStreetMap contributors,info@bestdentistfortlauderdale.com
+Oceanside Orthodontics,Dental practice,Fort Lauderdale,US-FL,United States,2300,https://www.fortlauderdalebraces.com/,,,https://www.openstreetmap.org/node/12757041745,OpenStreetMap contributors,info@fortlauderdalebraces.com
