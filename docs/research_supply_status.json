@@ -1,7 +1,7 @@
 {
-  "timestamp_utc": "2026-12-25T12:33:49.949691+00:00",
-  "research_business_rows": 25513,
-  "unique_research_domains": 18078,
+  "timestamp_utc": "2026-12-25T16:38:00.090361+00:00",
+  "research_business_rows": 25514,
+  "unique_research_domains": 18079,
   "published_email_evidence_rows": 1253,
   "unique_verified_email_count": 1066,
   "new_unique_email_since_previous_run": 0,
