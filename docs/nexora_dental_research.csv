@@ -1,2 +1,5 @@
 business_name,industry,city,region,country,address,website,email,phone,source_url,source_name,candidate_email
-Comfort Dental,Dental practice,Centennial,US-CO,United States,15250 E Orchard Rd,https://comfortdental.com/,,,https://docs.overturemaps.org/guides/places/,"Overture Maps Places, place ID 4589768a-036c-4caf-93b4-fe452372adc6",
+Vizcaya Dental Arts,Dental practice,Miami,US-FL,United States,3683 S Miami Ave,https://www.vizcayadentalarts.com/,,,https://www.openstreetmap.org/node/9216015433,OpenStreetMap contributors,info@vizcayadentalarts.com
+Zambrano Orthodontics,Dental practice,Coral Gables,US-FL,United States,550 Biltmore Way,https://miamidadeorthodontist.com/,,,https://www.openstreetmap.org/node/10755779540,OpenStreetMap contributors,info@miamidadeorthodontist.com
+CAD/CAM Dental CENTER Miami,Dental practice,Miami,US-FL,United States,5704 NE 4th Ave,https://cadcamcenter.com/,,,https://www.openstreetmap.org/node/11397149033,OpenStreetMap contributors,info@cadcamcenter.com
+Cupo Dental,Dental practice,Miami Beach,US-FL,United States,960 Arthur Godfrey Road,https://drcupo.com/,,,https://www.openstreetmap.org/node/13726352228,OpenStreetMap contributors,office@drcupo.com
