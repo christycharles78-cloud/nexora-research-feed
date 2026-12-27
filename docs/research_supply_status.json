@@ -1,10 +1,10 @@
 {
-  "timestamp_utc": "2026-12-27T01:02:38.293538+00:00",
+  "timestamp_utc": "2026-12-27T10:20:57.143868+00:00",
   "research_business_rows": 25597,
   "unique_research_domains": 18103,
   "published_email_evidence_rows": 1268,
   "unique_verified_email_count": 1076,
-  "new_unique_email_since_previous_run": 7,
+  "new_unique_email_since_previous_run": 0,
   "historical_baseline_initialized": false,
   "invalid_or_off_domain_evidence_rows": 0,
   "pipeline_note": "Research-only: WordPress must verify source and eligibility"
